@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_DIR="${SCRIPT_DIR}/config"
+XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+CARGO_HOME="${CARGO_HOME:-${HOME}/.cargo}"
+
+if [[ -t 1 ]]; then
+  GREEN='\033[1;32m'
+  RED='\033[1;31m'
+  NC='\033[0m'
+else
+  GREEN=''
+  RED=''
+  NC=''
+fi
+
+die() {
+  printf '%b错误：%s%b\n' "${RED}" "$*" "${NC}" >&2
+  exit 1
+}
+
+success() {
+  printf '%b已复制：%s%b\n' "${GREEN}" "$*" "${NC}"
+}
+
+usage() {
+  cat <<EOF
+用法：./sys-init --config <程序名>
+
+将 config 目录中指定程序的配置文件复制到对应配置路径。
+
+可用程序：
+  helix       复制到 ${XDG_CONFIG_HOME}/helix
+  starship    复制到 ${XDG_CONFIG_HOME}/starship.toml
+  rust        复制到 ${CARGO_HOME}/config.toml
+  uv          复制到 ${XDG_CONFIG_HOME}/uv/uv.toml
+  debian      复制到 /etc/apt/sources.list.d/debian.sources（需要时调用 sudo）
+  ubuntu      复制到 /etc/apt/sources.list.d/ubuntu.sources（需要时调用 sudo）
+
+选项：
+  -c, --config <程序名>  指定要复制配置的程序
+  -h, --help             显示此帮助信息
+EOF
+}
+
+copy_file() {
+  local src="$1"
+  local dest="$2"
+
+  [[ -f "${src}" ]] || die "配置文件不存在：${src}"
+  mkdir -p -- "$(dirname -- "${dest}")"
+  cp -- "${src}" "${dest}"
+  success "${src} -> ${dest}"
+}
+
+copy_privileged_file() {
+  local src="$1"
+  local dest="$2"
+
+  [[ -f "${src}" ]] || die "配置文件不存在：${src}"
+
+  if (( EUID == 0 )); then
+    install -D -o root -g root -m 0644 -- "${src}" "${dest}"
+  else
+    command -v sudo >/dev/null 2>&1 || die "写入 ${dest} 需要 sudo，但系统中未找到 sudo"
+    sudo install -D -o root -g root -m 0644 -- "${src}" "${dest}"
+  fi
+
+  success "${src} -> ${dest}"
+}
+
+copy_dir() {
+  local src="$1"
+  local dest="$2"
+
+  [[ -d "${src}" ]] || die "配置目录不存在：${src}"
+  mkdir -p -- "${dest}"
+  cp -R -- "${src}/." "${dest}/"
+  success "${src}/ -> ${dest}/"
+}
+
+config_name=''
+
+while (( $# > 0 )); do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    -c|--config)
+      (( $# >= 2 )) || die "--config 缺少程序名"
+      config_name="$2"
+      shift 2
+      ;;
+    --config=*)
+      config_name="${1#*=}"
+      [[ -n "${config_name}" ]] || die "--config 缺少程序名"
+      shift
+      ;;
+    *)
+      die "未知参数：$1（使用 --help 查看用法）"
+      ;;
+  esac
+done
+
+[[ -n "${config_name}" ]] || {
+  usage >&2
+  exit 2
+}
+
+case "${config_name}" in
+  helix)
+    copy_dir "${CONFIG_DIR}/helix" "${XDG_CONFIG_HOME}/helix"
+    ;;
+  starship)
+    copy_file "${CONFIG_DIR}/starship/starship.toml" "${XDG_CONFIG_HOME}/starship.toml"
+    ;;
+  cargo)
+    copy_file "${CONFIG_DIR}/cargo/config.toml" "${CARGO_HOME}/config.toml"
+    ;;
+  uv)
+    copy_file "${CONFIG_DIR}/uv/uv.toml" "${XDG_CONFIG_HOME}/uv/uv.toml"
+    ;;
+  debian)
+    copy_privileged_file "${CONFIG_DIR}/repos/debian/debian.sources" "/etc/apt/sources.list.d/debian.sources"
+    ;;
+  ubuntu)
+    copy_privileged_file "${CONFIG_DIR}/repos/ubuntu/ubuntu.sources" "/etc/apt/sources.list.d/ubuntu.sources"
+    ;;
+  *)
+    die "不支持的配置：${config_name}（使用 --help 查看可用程序）"
+    ;;
+esac
